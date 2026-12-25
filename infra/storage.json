@@ -1,0 +1,10 @@
+{
+  "identities": [
+    { "name": "anonymous", "actions": ["Read:shop"] },
+    {
+      "name": "shop",
+      "credentials": [{ "accessKey": "shop-access-key", "secretKey": "shop-secret-key" }],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

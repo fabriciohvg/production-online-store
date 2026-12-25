@@ -1,0 +1,9 @@
+packages:
+  - apps/*
+  - packages/*
+# These packages ship prebuilt binaries; only esbuild needs its install script.
+allowBuilds:
+  esbuild: true
+  "@parcel/watcher": false
+  lmdb: false
+  msgpackr-extract: false

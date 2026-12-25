@@ -1,0 +1,174 @@
+name: shop
+
+x-api-dev: &api-dev
+  build: &api-dev-build { context: ., dockerfile: apps/api/Dockerfile, target: dev }
+  image: shop-api:dev
+  init: true
+  env_file: .env
+  # Only sources are mounted. node_modules stays in the image, so it always matches Linux.
+  volumes:
+    - ./apps/api/src:/app/apps/api/src
+    - ./apps/api/test:/app/apps/api/test
+    - ./packages/contracts/src:/app/packages/contracts/src
+
+x-api-prod: &api-prod
+  profiles: [prod]
+  build: { context: ., dockerfile: apps/api/Dockerfile, target: prod }
+  image: shop-api:prod
+  init: true
+  env_file: .env
+  environment:
+    NODE_ENV: production
+    APP_ORIGIN: http://localhost:8080
+    TRUST_PROXY: "true"
+
+services:
+  db:
+    image: postgres:19.0
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: shop
+      POSTGRES_DB: shop
+    volumes: [pgdata:/var/lib/postgresql] # images from 18 on expect this path, not /data
+    ports: ["127.0.0.1:${DB_PORT:-5432}:5432"]
+    healthcheck:
+      # -h: during first start the image runs a temporary server on the socket only
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U shop"]
+      interval: 2s
+      retries: 30
+
+  storage:
+    image: chrislusf/seaweedfs:4.59
+    command: server -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=256 -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    volumes:
+      - storagedata:/data
+      - ./infra/storage.json:/etc/seaweedfs/s3.json:ro
+    ports: ["127.0.0.1:8333:8333"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz"]
+      interval: 2s
+      retries: 30
+
+  cache:
+    image: valkey/valkey:9.2.2-alpine
+    command: valkey-server --save "" --maxmemory 64mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    <<: *api-dev
+    profiles: [dev]
+    command: node src/db/migrate.ts
+    depends_on:
+      db: { condition: service_healthy }
+
+  # ---- development -------------------------------------------------------------------------
+  api:
+    <<: *api-dev
+    profiles: [dev]
+    command: node --watch src/server.ts
+    ports: ["127.0.0.1:${API_PORT:-3000}:3000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      storage: { condition: service_healthy }
+      cache: { condition: service_healthy }
+    healthcheck: &api-health
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/ready').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 3s
+      retries: 30
+
+  worker:
+    <<: *api-dev
+    profiles: [dev]
+    command: node --watch src/worker.ts
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  web:
+    profiles: [dev]
+    build: { context: ., dockerfile: apps/web/Dockerfile, target: dev }
+    image: shop-web:dev
+    init: true
+    volumes:
+      - ./apps/web/src:/app/apps/web/src
+      - ./apps/web/public:/app/apps/web/public
+      - ./packages/contracts/src:/app/packages/contracts/src
+    ports: ["127.0.0.1:4200:4200"]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4200/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 3s
+      retries: 40
+
+  # ---- tests: docker compose run --rm test --------------------------------------------------
+  test:
+    <<: *api-dev
+    profiles: [test]
+    command: pnpm test
+    environment:
+      NODE_ENV: test
+      LOG_LEVEL: error
+      # A separate database, so tests never touch the seeded one.
+      DATABASE_URL: postgres://shop:shop@db:5432/shop_test
+      # Tests run next to storage, not in a browser.
+      STORAGE_PUBLIC_ENDPOINT: http://storage:8333
+      CACHE_URL: redis://cache:6379/1
+    depends_on:
+      db: { condition: service_healthy }
+      storage: { condition: service_healthy }
+      cache: { condition: service_healthy }
+
+  # ---- production: docker compose --profile prod up -----------------------------------------
+  migrate-prod:
+    <<: *api-prod
+    command: node --enable-source-maps dist/migrate.js
+    depends_on:
+      db: { condition: service_healthy }
+
+  api-prod:
+    <<: *api-prod
+    depends_on:
+      migrate-prod: { condition: service_completed_successfully }
+      storage: { condition: service_healthy }
+      cache: { condition: service_healthy }
+    healthcheck: *api-health
+    restart: unless-stopped
+
+  worker-prod:
+    <<: *api-prod
+    command: node --enable-source-maps dist/worker.js
+    depends_on:
+      migrate-prod: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  proxy:
+    profiles: [prod]
+    build: { context: ., dockerfile: apps/web/Dockerfile, target: prod }
+    image: shop-web:prod
+    ports: ["127.0.0.1:8080:80"]
+    depends_on:
+      api-prod: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  storagedata:
