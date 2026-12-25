@@ -43,7 +43,7 @@ import { Reviews } from './reviews';
             }
             <div aria-live="polite">
               @if (cart.message(); as message) { <p class="notice error">{{ message }}</p> }
-              @else if (added()) { <p class="notice">Added. <a routerLink="/cart">View cart</a></p> }
+              @else if (added() && !cart.saving()) { <p class="notice">Added. <a routerLink="/cart">View cart</a></p> }
             </div>
           </div>
         </div>

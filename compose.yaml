@@ -48,7 +48,11 @@ services:
     healthcheck:
       # /healthz answers before files can be stored, so also ask the master for a place to write.
       # With existing data this takes about 20 seconds, because the master first waits for its volumes.
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz && wget -q -O - http://127.0.0.1:9333/dir/assign | grep -q fid"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q -O /dev/null http://127.0.0.1:8333/healthz && wget -q -O - http://127.0.0.1:9333/dir/assign | grep -q fid",
+        ]
       interval: 2s
       timeout: 2s # an early request waits for the volume server; give up and ask again
       retries: 30
